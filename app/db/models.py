@@ -26,7 +26,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 
@@ -106,3 +106,45 @@ class IdempotencyKey(Base):
     )
     response_body: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# --- расширение «Оборудование» (миграция 0003) ---------------------------------
+
+
+class Equipment(Base):
+    __tablename__ = "equipment"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('projector', 'whiteboard', 'video_conferencing', 'display', 'other')",
+            name="kind_valid",
+        ),
+        # Названия уникальны без учёта регистра: «Проектор» и «проектор» — одно и то же.
+        Index("uq_equipment_name_lower", func.lower(text("name")), unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    kind: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ResourceEquipment(Base):
+    """Оборудование, установленное в переговорке."""
+
+    __tablename__ = "resource_equipment"
+    __table_args__ = (
+        Index("ix_resource_equipment_equipment_id_resource_id", "equipment_id", "resource_id"),
+    )
+
+    resource_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("resources.id", ondelete="CASCADE"), primary_key=True
+    )
+    equipment_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("equipment.id", ondelete="RESTRICT"), primary_key=True
+    )
+    installed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    # lazy="raise": случайная ленивая загрузка (N+1) падает сразу, а не тормозит молча.
+    equipment: Mapped[Equipment] = relationship(lazy="raise")

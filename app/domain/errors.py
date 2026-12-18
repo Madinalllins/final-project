@@ -100,3 +100,20 @@ class IdempotencyMismatchError(BookingConflictError):
 class InvalidStateError(BookingConflictError):
     code = "INVALID_STATE"
     default_message = "Недопустимый переход статуса брони"
+
+
+# --- расширение «Оборудование» -------------------------------------------------
+
+
+class EquipmentConflictError(ConflictError):
+    """Базовый класс конфликтов оборудования."""
+
+
+class EquipmentNameTakenError(EquipmentConflictError):
+    code = "EQUIPMENT_NAME_TAKEN"
+    default_message = "Оборудование с таким названием уже есть"
+
+
+class EquipmentAlreadyInstalledError(EquipmentConflictError):
+    code = "EQUIPMENT_ALREADY_INSTALLED"
+    default_message = "Это оборудование уже установлено в переговорке"

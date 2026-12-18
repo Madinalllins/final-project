@@ -16,3 +16,11 @@ class BookingStatus(StrEnum):
 
 # Статусы, в которых бронь занимает слот и учитывается в лимите.
 ACTIVE_STATUSES: tuple[BookingStatus, ...] = (BookingStatus.PENDING, BookingStatus.CONFIRMED)
+
+
+class EquipmentKind(StrEnum):
+    PROJECTOR = "projector"
+    WHITEBOARD = "whiteboard"
+    VIDEO_CONFERENCING = "video_conferencing"
+    DISPLAY = "display"
+    OTHER = "other"

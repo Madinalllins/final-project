@@ -113,7 +113,10 @@ async def harness(migrated_database: str) -> AsyncIterator[Harness]:
     engine = create_async_engine(migrated_database)
     async with engine.begin() as conn:
         await conn.execute(
-            text("TRUNCATE bookings, idempotency_keys, resources RESTART IDENTITY CASCADE")
+            text(
+                "TRUNCATE bookings, idempotency_keys, resource_equipment, equipment, resources "
+                "RESTART IDENTITY CASCADE"
+            )
         )
     await engine.dispose()
 

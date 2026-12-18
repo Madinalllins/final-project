@@ -12,7 +12,7 @@ from fastapi import FastAPI
 
 from app.api.deps import AppContainer
 from app.api.errors import RequestIdMiddleware, register_error_handlers
-from app.api.routers import auth, bookings, resources, system
+from app.api.routers import auth, bookings, equipment, resources, system
 from app.clients.calendar import ProductionCalendarClient
 from app.core.clock import Clock, utcnow
 from app.core.config import Settings, get_settings
@@ -111,7 +111,7 @@ def create_app(
     )
     app.add_middleware(RequestIdMiddleware)
     register_error_handlers(app)
-    for module in (auth, resources, bookings, system):
+    for module in (auth, resources, bookings, system, equipment):
         app.include_router(module.router, prefix=settings.api_prefix)
     return app
 

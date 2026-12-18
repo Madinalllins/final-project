@@ -21,6 +21,7 @@ from app.core.config import Settings
 from app.domain.users import CurrentUser
 from app.services.auth import AuthService, TokenCodec
 from app.services.bookings import AvailabilityService, BookingPolicy, BookingService
+from app.services.equipment import EquipmentService
 from app.services.resources import ResourceService
 
 
@@ -76,8 +77,13 @@ async def get_availability_service(container: Container, session: Session) -> Av
     return AvailabilityService(session, container.policy, container.clock)
 
 
+async def get_equipment_service(container: Container, session: Session) -> EquipmentService:
+    return EquipmentService(session, container.clock)
+
+
 Actor = Annotated[CurrentUser, Depends(get_current_user)]
 Auth = Annotated[AuthService, Depends(get_auth_service)]
 Resources = Annotated[ResourceService, Depends(get_resource_service)]
 Bookings = Annotated[BookingService, Depends(get_booking_service)]
 Availability = Annotated[AvailabilityService, Depends(get_availability_service)]
+EquipmentCatalog = Annotated[EquipmentService, Depends(get_equipment_service)]
