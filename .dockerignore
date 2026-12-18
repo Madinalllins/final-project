@@ -1,0 +1,22 @@
+# В образ попадают только requirements.txt, alembic.ini, migrations/, app/, docker/.
+.git
+.gitignore
+.venv
+venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.idea
+.vscode
+.DS_Store
+.env
+.env.*
+!.env.example
+tests
+stub_calendar
+*.md
+compose.yaml
+Dockerfile
+.dockerignore

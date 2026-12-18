@@ -1,0 +1,69 @@
+# Одна команда поднимает сервис, PostgreSQL и заглушку календаря:
+#   docker compose up -d --build
+#
+# Значения по умолчанию ниже годятся только для локального запуска. Для своих
+# значений скопируйте .env.example в .env: compose подставит их автоматически.
+# Порт БД наружу не публикуется.
+
+name: booking
+
+services:
+  db:
+    image: postgres:16.16-alpine3.25
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-booking}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-booking}
+      POSTGRES_DB: ${POSTGRES_DB:-booking}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+
+  calendar-stub:
+    build:
+      context: ./stub_calendar
+    ports:
+      - "9000:9000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/control/mode', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 3s
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-booking}:${POSTGRES_PASSWORD:-booking}@db:5432/${POSTGRES_DB:-booking}
+      CALENDAR_BASE_URL: ${CALENDAR_BASE_URL_IN_DOCKER:-http://calendar-stub:9000}
+      JWT_SECRET: ${JWT_SECRET:-}
+      JWT_TTL_MINUTES: ${JWT_TTL_MINUTES:-60}
+      APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Moscow}
+      BOOKING_PENDING_TTL_MINUTES: ${BOOKING_PENDING_TTL_MINUTES:-15}
+      EXPIRY_SWEEP_INTERVAL_SECONDS: ${EXPIRY_SWEEP_INTERVAL_SECONDS:-30}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      calendar-stub:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+volumes:
+  db-data:
