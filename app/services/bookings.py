@@ -12,18 +12,15 @@ import hashlib
 import json
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
-from typing import Any, Protocol
-from zoneinfo import ZoneInfo
+from datetime import UTC, date, datetime
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.clients.calendar import WorkdayInfo
 from app.core.clock import Clock
 from app.db.models import Booking, IdempotencyKey
 from app.domain.booking_rules import (
     BUSINESS_RULE,
-    MAX_ACTIVE_BOOKINGS_PER_USER,
     booking_day,
     day_bounds,
     free_intervals,
@@ -50,18 +47,11 @@ from app.repositories.common import Page
 from app.repositories.idempotency import IdempotencyRepository
 from app.repositories.resources import ResourceRepository
 from app.repositories.users import UserRepository
+from app.repositories.waitlist import WaitlistRepository
+from app.services.policy import BookingPolicy, WorkdayProvider
+from app.services.waitlist import WaitlistDispatcher
 
-
-class WorkdayProvider(Protocol):
-    async def is_working_day(self, day: date) -> WorkdayInfo: ...
-
-
-@dataclass(frozen=True, slots=True)
-class BookingPolicy:
-    tz: ZoneInfo
-    pending_ttl: timedelta
-    idempotency_ttl: timedelta
-    max_active_per_user: int = MAX_ACTIVE_BOOKINGS_PER_USER
+__all__ = ["BookingPolicy", "BookingService", "ExpiryService", "WorkdayProvider"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,31 +129,32 @@ class BookingService:
         self._resources = ResourceRepository(session)
         self._users = UserRepository(session)
         self._idempotency = IdempotencyRepository(session)
+        self._waitlist = WaitlistDispatcher(session, policy)
 
     # --- создание --------------------------------------------------------------
 
     async def create(
         self, actor: CurrentUser, data: NewBooking, idempotency_key: uuid.UUID
     ) -> dict[str, Any]:
-        now = self._clock()
         fingerprint = request_fingerprint(actor.id, data)
         starts_at = data.starts_at.astimezone(UTC)
         ends_at = data.ends_at.astimezone(UTC)
 
+        # Шаги 1–4 — предварительные: быстрый ответ в обычном случае без захода
+        # в основную транзакцию. Все решения, от которых зависит запись в БД,
+        # принимаются заново в шаге 5 — по времени и данным после всех ожиданий.
+        now = self._clock()
+
         # 1. Повтор запроса отвечает сохранённым результатом раньше любых проверок:
         #    иначе повтор через час получил бы «время в прошлом» вместо своей брони.
+        #    Истёкшую запись здесь не трогаем: её атомарно перепишет try_reserve.
         async with self._session.begin():
             stored = await self._idempotency.get(actor.id, idempotency_key)
-            if stored is not None and stored.created_at <= now - self._policy.idempotency_ttl:
-                await self._session.delete(stored)
-                stored = None
-        if stored is not None:
+        if stored is not None and not self._key_expired(stored, now):
             return self._replay(stored, fingerprint)
 
         # 2. Правила времени — без обращений к БД и внешним сервисам.
-        issues = validate_booking_interval(starts_at, ends_at, now=now, tz=self._policy.tz)
-        if issues:
-            raise BusinessValidationError(details=issues)
+        self._validate_interval(starts_at, ends_at, now)
 
         # 3. Переговорка существует и активна — до похода в календарь.
         async with self._session.begin():
@@ -176,19 +167,38 @@ class BookingService:
                 details=[FieldIssue("starts_at", BUSINESS_RULE, "Дата брони — нерабочий день")]
             )
 
-        # 5. Основная транзакция: блокировка пользователя, ключ, лимит, пересечение.
+        # 5. Основная транзакция: блокировки, ключ, повторные проверки, вставка.
         async with self._session.begin():
             # Создания броней одного пользователя идут строго по очереди:
             # так лимит активных броней не обойти параллельными запросами.
             await self._users.lock(actor.id)
 
-            if not await self._idempotency.try_reserve(actor.id, idempotency_key, fingerprint, now):
+            # Время берём заново — после календаря и ожидания блокировки.
+            # По нему проверяется «начало в будущем», считаются лимит и отсечка
+            # просроченных pending, и от него идут 15 минут на подтверждение.
+            now = self._clock()
+
+            reserved = await self._idempotency.try_reserve(
+                actor.id,
+                idempotency_key,
+                fingerprint,
+                now=now,
+                expired_before=now - self._policy.idempotency_ttl,
+            )
+            if not reserved:
                 stored = await self._idempotency.get(actor.id, idempotency_key)
-                if stored is None:  # конкурент откатился между INSERT и SELECT
+                # ON CONFLICT DO UPDATE блокирует строку, даже если WHERE не выполнился:
+                # до конца транзакции её не удалит ни очистка, ни конкурент.
+                if stored is None:  # pragma: no cover
                     raise ConflictError("Повторите запрос")
                 return self._replay(stored, fingerprint)
 
-            await self._ensure_bookable(data.resource_id)
+            # Пока ждали календарь и блокировку, время начала могло наступить.
+            self._validate_interval(starts_at, ends_at, now)
+            # Переговорку читаем под FOR SHARE: деактивация не проскочит между
+            # проверкой и вставкой брони.
+            await self._ensure_bookable(data.resource_id, lock=True)
+
             # Просроченные pending, которые фоновая задача ещё не успела отменить,
             # не должны занимать слот и место в лимите.
             await self._bookings.expire_pending(
@@ -196,9 +206,13 @@ class BookingService:
                 now=now,
                 user_id=actor.id,
                 resource_id=data.resource_id,
+                skip_locked=True,
+                keep_queued=True,
             )
 
-            active = await self._bookings.count_active_for_user(actor.id, now=now)
+            active = await self._bookings.count_active_for_user(
+                actor.id, now=now, pending_created_after=now - self._policy.pending_ttl
+            )
             if active >= self._policy.max_active_per_user:
                 raise BookingLimitReachedError(
                     f"У сотрудника не может быть больше "
@@ -229,6 +243,14 @@ class BookingService:
             )
         return snapshot
 
+    def _validate_interval(self, starts_at: datetime, ends_at: datetime, now: datetime) -> None:
+        issues = validate_booking_interval(starts_at, ends_at, now=now, tz=self._policy.tz)
+        if issues:
+            raise BusinessValidationError(details=issues)
+
+    def _key_expired(self, stored: IdempotencyKey, now: datetime) -> bool:
+        return stored.created_at <= now - self._policy.idempotency_ttl
+
     def _replay(self, stored: IdempotencyKey, fingerprint: str) -> dict[str, Any]:
         if stored.request_hash != fingerprint:
             raise IdempotencyMismatchError
@@ -236,8 +258,11 @@ class BookingService:
             raise ConflictError("Запрос с этим ключом ещё выполняется")
         return stored.response_body
 
-    async def _ensure_bookable(self, resource_id: int) -> None:
-        resource = await self._resources.get(resource_id)
+    async def _ensure_bookable(self, resource_id: int, *, lock: bool = False) -> None:
+        if lock:
+            resource = await self._resources.get_for_share(resource_id)
+        else:
+            resource = await self._resources.get(resource_id)
         if resource is None:
             raise NotFoundError("Переговорка не найдена")
         if not resource.is_active:
@@ -270,10 +295,11 @@ class BookingService:
     # --- переходы статусов -----------------------------------------------------
 
     async def confirm(self, actor: CurrentUser, booking_id: int) -> Booking:
-        now = self._clock()
         expired = False
         async with self._session.begin():
             booking = await self._load_owned(actor, booking_id, for_update=True)
+            # Время — после блокировки строки: ожидание могло перейти границу 15 минут.
+            now = self._clock()
             if booking.status != BookingStatus.PENDING:
                 raise InvalidStateError(
                     f"Подтвердить можно только бронь в статусе pending, сейчас: {booking.status}"
@@ -281,24 +307,34 @@ class BookingService:
             if booking.created_at <= now - self._policy.pending_ttl:
                 # Фоновая задача не успела: отменяем сами и сохраняем это.
                 booking.status = BookingStatus.CANCELLED.value
+                booking.updated_at = now
                 expired = True
+                # Это та же автоотмена: слот в той же транзакции уходит очереди.
+                await self._waitlist.dispatch(
+                    booking.resource_id, now=now, window=(booking.starts_at, booking.ends_at)
+                )
             else:
                 booking.status = BookingStatus.CONFIRMED.value
-            booking.updated_at = now
+                booking.updated_at = now
         if expired:
             raise InvalidStateError("Бронь не подтверждена вовремя и отменена автоматически")
         return booking
 
     async def cancel(self, actor: CurrentUser, booking_id: int) -> Booking:
-        now = self._clock()
         async with self._session.begin():
             booking = await self._load_owned(actor, booking_id, for_update=True)
+            now = self._clock()  # после блокировки строки, как в confirm
             if booking.status == BookingStatus.CANCELLED:
                 raise InvalidStateError("Бронь уже отменена")
             if booking.ends_at <= now:
                 raise InvalidStateError("Завершившуюся бронь отменить нельзя")
             booking.status = BookingStatus.CANCELLED.value
             booking.updated_at = now
+            # Освободившийся слот в той же транзакции получает первый в очереди:
+            # между отменой и передачей никто не успеет забронировать его напрямую.
+            await self._waitlist.dispatch(
+                booking.resource_id, now=now, window=(booking.starts_at, booking.ends_at)
+            )
         return booking
 
     async def _load_owned(
@@ -322,12 +358,15 @@ class AvailabilityService:
 
     async def free_slots(self, resource_id: int, day: date) -> list[tuple[datetime, datetime]]:
         window = day_bounds(day, self._policy.tz)
-        pending_cutoff = self._clock() - self._policy.pending_ttl
+        now = self._clock()
         async with self._session.begin():
             if await self._resources.get(resource_id) is None:
                 raise NotFoundError("Переговорка не найдена")
             busy = await self._bookings.list_active_between(
-                resource_id, *window, pending_created_after=pending_cutoff
+                resource_id,
+                *window,
+                now=now,
+                pending_created_after=now - self._policy.pending_ttl,
             )
         return [
             (start.astimezone(UTC), end.astimezone(UTC))
@@ -339,10 +378,15 @@ class AvailabilityService:
 class ExpiryResult:
     cancelled_bookings: int
     purged_idempotency_keys: int
+    handed_off: int = 0
+    expired_waitlist_entries: int = 0
 
 
 class ExpiryService:
-    """Автоотмена неподтверждённых броней и очистка устаревших ключей идемпотентности."""
+    """
+    Фоновая задача: автоотмена неподтверждённых броней с передачей слота
+    очереди, истечение заявок листа ожидания, очистка ключей идемпотентности.
+    """
 
     def __init__(self, session: AsyncSession, policy: BookingPolicy, clock: Clock) -> None:
         self._session = session
@@ -350,14 +394,46 @@ class ExpiryService:
         self._clock = clock
         self._bookings = BookingRepository(session)
         self._idempotency = IdempotencyRepository(session)
+        self._waitlist = WaitlistRepository(session)
+        self._dispatcher = WaitlistDispatcher(session, policy)
 
     async def run(self) -> ExpiryResult:
+        # Много коротких транзакций, а не одна: каждая держит блокировки одной
+        # переговорки и не ждёт чужие (SKIP LOCKED), поэтому не попадает во
+        # взаимные блокировки с отменами, подтверждениями и созданием броней.
         now = self._clock()
+        cutoff = now - self._policy.pending_ttl
+
+        cancelled = handed_off = 0
         async with self._session.begin():
-            cancelled = await self._bookings.expire_pending(
-                created_before=now - self._policy.pending_ttl, now=now
-            )
-            purged = await self._idempotency.delete_created_before(
-                now - self._policy.idempotency_ttl
-            )
-        return ExpiryResult(cancelled_bookings=cancelled, purged_idempotency_keys=purged)
+            rooms = await self._bookings.rooms_with_expired_pending(created_before=cutoff)
+        for resource_id in rooms:
+            # Отмена и передача слота очереди — в одной транзакции, под блокировкой
+            # очереди переговорки: освобождённый слот не достанется постороннему.
+            async with self._session.begin():
+                await self._dispatcher.lock_room(resource_id)
+                count = await self._bookings.expire_pending(
+                    created_before=cutoff, now=now, resource_id=resource_id, skip_locked=True
+                )
+                cancelled += count
+                if count:
+                    handed_off += await self._dispatcher.dispatch(resource_id, now=now)
+
+        async with self._session.begin():
+            expired_entries = await self._waitlist.expire_started(now)
+
+        # Сверка: заявки на уже свободное время, которые не удалось передать сразу.
+        async with self._session.begin():
+            rooms = await self._waitlist.rooms_with_free_slots(now)
+        for resource_id in rooms:
+            async with self._session.begin():
+                handed_off += await self._dispatcher.dispatch(resource_id, now=now)
+
+        async with self._session.begin():
+            purged = await self._idempotency.delete_expired(now - self._policy.idempotency_ttl)
+        return ExpiryResult(
+            cancelled_bookings=cancelled,
+            purged_idempotency_keys=purged,
+            handed_off=handed_off,
+            expired_waitlist_entries=expired_entries,
+        )

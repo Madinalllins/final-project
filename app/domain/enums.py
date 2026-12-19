@@ -24,3 +24,10 @@ class EquipmentKind(StrEnum):
     VIDEO_CONFERENCING = "video_conferencing"
     DISPLAY = "display"
     OTHER = "other"
+
+
+class WaitlistStatus(StrEnum):
+    WAITING = "waiting"  # в очереди
+    FULFILLED = "fulfilled"  # слот освободился и передан: создана бронь booking_id
+    CANCELLED = "cancelled"  # сотрудник вышел из очереди
+    EXPIRED = "expired"  # время начала наступило, а слот так и не освободился

@@ -14,6 +14,23 @@ class ResourceRepository:
     async def get(self, resource_id: int) -> Resource | None:
         return await self._session.get(Resource, resource_id)
 
+    async def get_for_share(self, resource_id: int) -> Resource | None:
+        """
+        Читает переговорку и держит FOR SHARE до конца транзакции.
+
+        FOR SHARE конфликтует с UPDATE строки: пока бронь создаётся, деактивация
+        ждёт её commit, а если деактивация началась раньше — бронь ждёт её исхода
+        и видит уже новое значение is_active. Внешний ключ bookings → resources
+        сам берёт только FOR KEY SHARE, а он с UPDATE обычных колонок не конфликтует.
+        """
+        query = (
+            select(Resource)
+            .where(Resource.id == resource_id)
+            .with_for_update(read=True)
+            .execution_options(populate_existing=True)
+        )
+        return (await self._session.execute(query)).scalar_one_or_none()
+
     async def list(self, *, is_active: bool | None, limit: int, offset: int) -> Page[Resource]:
         query = select(Resource)
         count_query = select(func.count()).select_from(Resource)

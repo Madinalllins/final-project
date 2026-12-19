@@ -60,10 +60,20 @@ class ExpiryWorker:
     async def run_once(self) -> None:
         async with self._sessionmaker() as session:
             result = await self._service_factory(session).run()
-        if result.cancelled_bookings or result.purged_idempotency_keys:
-            logger.info(
-                "Автоотмена: отменено броней %d, удалено ключей идемпотентности %d",
+        if any(
+            (
                 result.cancelled_bookings,
+                result.purged_idempotency_keys,
+                result.handed_off,
+                result.expired_waitlist_entries,
+            )
+        ):
+            logger.info(
+                "Автоотмена: отменено броней %d, передано из очереди %d, "
+                "истекло заявок %d, удалено ключей идемпотентности %d",
+                result.cancelled_bookings,
+                result.handed_off,
+                result.expired_waitlist_entries,
                 result.purged_idempotency_keys,
             )
 

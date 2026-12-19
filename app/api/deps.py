@@ -23,6 +23,7 @@ from app.services.auth import AuthService, TokenCodec
 from app.services.bookings import AvailabilityService, BookingPolicy, BookingService
 from app.services.equipment import EquipmentService
 from app.services.resources import ResourceService
+from app.services.waitlist import WaitlistService
 
 
 @dataclass(slots=True)
@@ -81,9 +82,14 @@ async def get_equipment_service(container: Container, session: Session) -> Equip
     return EquipmentService(session, container.clock)
 
 
+async def get_waitlist_service(container: Container, session: Session) -> WaitlistService:
+    return WaitlistService(session, container.calendar, container.policy, container.clock)
+
+
 Actor = Annotated[CurrentUser, Depends(get_current_user)]
 Auth = Annotated[AuthService, Depends(get_auth_service)]
 Resources = Annotated[ResourceService, Depends(get_resource_service)]
 Bookings = Annotated[BookingService, Depends(get_booking_service)]
 Availability = Annotated[AvailabilityService, Depends(get_availability_service)]
 EquipmentCatalog = Annotated[EquipmentService, Depends(get_equipment_service)]
+Waitlist = Annotated[WaitlistService, Depends(get_waitlist_service)]

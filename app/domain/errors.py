@@ -117,3 +117,20 @@ class EquipmentNameTakenError(EquipmentConflictError):
 class EquipmentAlreadyInstalledError(EquipmentConflictError):
     code = "EQUIPMENT_ALREADY_INSTALLED"
     default_message = "Это оборудование уже установлено в переговорке"
+
+
+# --- расширение «Лист ожидания» ------------------------------------------------
+
+
+class WaitlistConflictError(ConflictError):
+    """Базовый класс конфликтов листа ожидания."""
+
+
+class WaitlistSlotAvailableError(WaitlistConflictError):
+    code = "WAITLIST_SLOT_AVAILABLE"
+    default_message = "Это время свободно — забронируйте его напрямую"
+
+
+class WaitlistDuplicateError(WaitlistConflictError):
+    code = "WAITLIST_DUPLICATE"
+    default_message = "Вы уже стоите в очереди на это время"

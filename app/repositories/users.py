@@ -26,3 +26,17 @@ class UserRepository:
         await self._session.execute(
             select(User.id).where(User.id == user_id).with_for_update(key_share=True)
         )
+
+    async def try_lock(self, user_id: int) -> bool:
+        """
+        Та же блокировка, что lock(), но без ожидания: False, если строку прямо
+        сейчас держит другая транзакция (сотрудник создаёт бронь). Нужна передаче
+        слота из очереди: она не ждёт чужие блокировки и потому не может попасть
+        во взаимную блокировку с запросами самого сотрудника.
+        """
+        result = await self._session.execute(
+            select(User.id)
+            .where(User.id == user_id)
+            .with_for_update(key_share=True, skip_locked=True)
+        )
+        return result.scalar_one_or_none() is not None

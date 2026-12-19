@@ -148,3 +148,63 @@ class ResourceEquipment(Base):
 
     # lazy="raise": случайная ленивая загрузка (N+1) падает сразу, а не тормозит молча.
     equipment: Mapped[Equipment] = relationship(lazy="raise")
+
+
+# --- расширение «Лист ожидания» (миграция 0004) --------------------------------
+
+WAITING_SQL = "status = 'waiting'"
+
+
+class WaitlistEntry(Base):
+    """Заявка сотрудника на занятый слот. Очередь — в порядке id (FIFO)."""
+
+    __tablename__ = "waitlist_entries"
+    __table_args__ = (
+        CheckConstraint("ends_at > starts_at", name="interval_valid"),
+        CheckConstraint(
+            "status IN ('waiting', 'fulfilled', 'cancelled', 'expired')", name="status_valid"
+        ),
+        CheckConstraint(
+            "status <> 'fulfilled' OR booking_id IS NOT NULL", name="fulfilled_has_booking"
+        ),
+        # Одна и та же заявка не может стоять в очереди дважды — гарантия базы.
+        Index(
+            "uq_waitlist_entries_waiting_slot",
+            "user_id",
+            "resource_id",
+            "starts_at",
+            "ends_at",
+            unique=True,
+            postgresql_where=text(WAITING_SQL),
+        ),
+        # Очередь переговорки по порядку: передача слота и номер в очереди.
+        Index(
+            "ix_waitlist_entries_resource_id_id_waiting",
+            "resource_id",
+            "id",
+            postgresql_where=text(WAITING_SQL),
+        ),
+        # Истечение заявок, время которых наступило.
+        Index(
+            "ix_waitlist_entries_starts_at_waiting",
+            "starts_at",
+            postgresql_where=text(WAITING_SQL),
+        ),
+        Index("ix_waitlist_entries_user_id_id", "user_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    resource_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("resources.id", ondelete="RESTRICT")
+    )
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="RESTRICT"))
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    comment: Mapped[str | None] = mapped_column(String(500))
+    status: Mapped[str] = mapped_column(String(16), server_default="waiting")
+    booking_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("bookings.id", ondelete="RESTRICT")
+    )
+    calendar_data_stale: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

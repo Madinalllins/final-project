@@ -29,6 +29,8 @@ tags:
     description: Служебные операции
   - name: equipment
     description: Оборудование переговорок (индивидуальное расширение)
+  - name: waitlist
+    description: Лист ожидания на занятые слоты (индивидуальное расширение)
 
 paths:
 
@@ -570,6 +572,142 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /waitlist:
+    get:
+      tags: [waitlist]
+      operationId: listWaitlistEntries
+      summary: Мои заявки в листе ожидания
+      description: |
+        Возвращает только заявки текущего пользователя, в порядке поступления.
+        У заявки в статусе waiting заполнено поле position — номер в очереди.
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+        - name: resource_id
+          in: query
+          required: false
+          schema:
+            type: [integer, "null"]
+            format: int64
+            default: null
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: [string, "null"]
+            enum: [waiting, fulfilled, cancelled, expired, null]
+            default: null
+      responses:
+        "200":
+          description: Страница списка заявок
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WaitlistEntryList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+
+    post:
+      tags: [waitlist]
+      operationId: joinWaitlist
+      summary: Встать в очередь на занятый слот
+      description: |
+        Ставит заявку в очередь на время, которое сейчас занято чужой бронью.
+        К заявке применяются те же правила, что к брони: длительность, кратность
+        15 минутам, только будущее время, рабочий день, активная переговорка.
+
+        Когда время освобождается (отмена брони или автоотмена неподтверждённой),
+        слот получает первая в очереди заявка, которой он подходит целиком.
+        Для неё создаётся бронь в статусе pending — её нужно подтвердить за
+        15 минут, иначе слот перейдёт следующему. Заявка становится fulfilled
+        и ссылается на бронь через booking_id. Если у сотрудника уже 5 активных
+        броней, его заявка пропускается и остаётся в очереди.
+
+        Свободное время — 409 WAITLIST_SLOT_AVAILABLE: его нужно бронировать
+        напрямую. Повторная заявка на то же время — 409 WAITLIST_DUPLICATE.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JoinWaitlistRequest"
+      responses:
+        "201":
+          description: Заявка поставлена в очередь
+          headers:
+            Location:
+              description: URL заявки
+              schema:
+                type: string
+                format: uri-reference
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WaitlistEntry"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/WaitlistConflict"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+
+  /waitlist/{entry_id}:
+    parameters:
+      - $ref: "#/components/parameters/WaitlistEntryId"
+    get:
+      tags: [waitlist]
+      operationId: getWaitlistEntry
+      summary: Получить заявку в листе ожидания
+      responses:
+        "200":
+          description: Заявка найдена
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WaitlistEntry"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+
+  /waitlist/{entry_id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/WaitlistEntryId"
+    post:
+      tags: [waitlist]
+      operationId: leaveWaitlist
+      summary: Выйти из листа ожидания
+      description: |
+        Переводит заявку из waiting в cancelled. Выйти из заявки в любом другом
+        статусе нельзя — 409 INVALID_STATE.
+      responses:
+        "200":
+          description: Заявка снята с очереди
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WaitlistEntry"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+
 components:
 
   securitySchemes:
@@ -633,6 +771,15 @@ components:
 
     EquipmentId:
       name: equipment_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+
+    WaitlistEntryId:
+      name: entry_id
       in: path
       required: true
       schema:
@@ -958,6 +1105,103 @@ components:
         pagination:
           $ref: "#/components/schemas/Pagination"
 
+    JoinWaitlistRequest:
+      type: object
+      required: [resource_id, starts_at, ends_at]
+      properties:
+        resource_id:
+          type: integer
+          format: int64
+          minimum: 1
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+        comment:
+          type: [string, "null"]
+          maxLength: 500
+          default: null
+          description: Перейдёт в бронь, если слот будет передан.
+      examples:
+        - resource_id: 1
+          starts_at: "2026-09-01T10:00:00+03:00"
+          ends_at: "2026-09-01T11:00:00+03:00"
+          comment: "Нужна именно эта переговорка"
+
+    WaitlistEntry:
+      type: object
+      required:
+        [id, resource_id, user_id, starts_at, ends_at, comment, status, position, booking_id, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        resource_id:
+          type: integer
+          format: int64
+        user_id:
+          type: integer
+          format: int64
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+        comment:
+          type: [string, "null"]
+        status:
+          type: string
+          enum: [waiting, fulfilled, cancelled, expired]
+          description: |
+            waiting — в очереди; fulfilled — слот передан, создана бронь booking_id;
+            cancelled — сотрудник вышел из очереди; expired — время начала
+            наступило, а слот так и не освободился.
+        position:
+          type: [integer, "null"]
+          minimum: 1
+          description: |
+            Номер в очереди среди ожидающих заявок на пересекающееся время в той же
+            переговорке, начиная с 1. Для заявок не в статусе waiting — null.
+        booking_id:
+          type: [integer, "null"]
+          format: int64
+          description: Бронь, созданная при передаче слота. Заполнено только у fulfilled.
+        calendar_data_stale:
+          type: boolean
+          default: false
+          description: |
+            true, если при постановке в очередь производственный календарь был
+            недоступен. Переходит в бронь при передаче слота.
+        created_at:
+          type: string
+          format: date-time
+      examples:
+        - id: 7
+          resource_id: 1
+          user_id: 2
+          starts_at: "2026-09-01T07:00:00Z"
+          ends_at: "2026-09-01T08:00:00Z"
+          comment: "Нужна именно эта переговорка"
+          status: waiting
+          position: 1
+          booking_id: null
+          calendar_data_stale: false
+          created_at: "2026-08-25T09:12:44Z"
+
+    WaitlistEntryList:
+      type: object
+      required: [data, pagination]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/WaitlistEntry"
+        pagination:
+          $ref: "#/components/schemas/Pagination"
+
   responses:
 
     BadRequest:
@@ -1067,3 +1311,38 @@ components:
                   message: "Это оборудование уже установлено в переговорке"
                   details: []
                   request_id: "req_e04d9a3f"
+
+    # --- Расширение: лист ожидания ---
+
+    WaitlistConflict:
+      description: |
+        Запрос понятен, но поставить заявку в очередь нельзя.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            slotAvailable:
+              summary: Время свободно — бронируйте напрямую
+              value:
+                error:
+                  code: WAITLIST_SLOT_AVAILABLE
+                  message: "Это время свободно — забронируйте его напрямую"
+                  details: []
+                  request_id: "req_3c7f1d92"
+            duplicate:
+              summary: Уже в очереди на это время
+              value:
+                error:
+                  code: WAITLIST_DUPLICATE
+                  message: "Вы уже стоите в очереди на это время"
+                  details: []
+                  request_id: "req_91a04be6"
+            resourceInactive:
+              summary: Переговорка неактивна
+              value:
+                error:
+                  code: RESOURCE_INACTIVE
+                  message: "Переговорка недоступна для бронирования"
+                  details: []
+                  request_id: "req_0d5e2f71"

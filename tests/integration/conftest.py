@@ -13,7 +13,7 @@ import asyncio
 import os
 import subprocess
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -26,7 +26,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.core.config import Settings
 from app.main import create_app
@@ -47,11 +47,21 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(skip)
 
 
+def run_alembic(*args: str) -> None:
+    """Запускает alembic отдельным процессом — так же, как entrypoint контейнера."""
+    assert TEST_DATABASE_URL
+    env = {**os.environ, "DATABASE_URL": TEST_DATABASE_URL}
+    subprocess.run(  # noqa: S603 — фиксированная команда без пользовательского ввода
+        [sys.executable, "-m", "alembic", *args], cwd=PROJECT_ROOT, env=env, check=True
+    )
+
+
 @pytest.fixture(scope="session")
 def migrated_database() -> str:
     """
     Схема с нуля на пустой базе: upgrade head → downgrade base → upgrade head.
-    Заодно проверяет, что обе миграции обратимы.
+    Заодно проверяет, что все миграции обратимы на пустой базе; откат на базе
+    с данными — отдельный тест в test_migrations.py.
     """
     assert TEST_DATABASE_URL
 
@@ -63,11 +73,8 @@ def migrated_database() -> str:
         await engine.dispose()
 
     asyncio.run(reset_schema())
-    env = {**os.environ, "DATABASE_URL": TEST_DATABASE_URL}
     for args in (["upgrade", "head"], ["downgrade", "base"], ["upgrade", "head"]):
-        subprocess.run(  # noqa: S603 — фиксированная команда без пользовательского ввода
-            [sys.executable, "-m", "alembic", *args], cwd=PROJECT_ROOT, env=env, check=True
-        )
+        run_alembic(*args)
     return TEST_DATABASE_URL
 
 
@@ -83,14 +90,21 @@ class FakeClock:
 
 
 class FakeCalendar:
-    """Ответы в стиле isdayoff: пн–пт рабочие. mode='fail' — календарь лежит."""
+    """
+    Ответы в стиле isdayoff: пн–пт рабочие. mode='fail' — календарь лежит.
+    on_call вызывается на каждый запрос: так тест имитирует медленный ответ,
+    сдвигая часы, пока «календарь думает».
+    """
 
     def __init__(self) -> None:
         self.mode = "ok"
         self.calls = 0
+        self.on_call: Callable[[], None] | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.calls += 1
+        if self.on_call is not None:
+            self.on_call()
         if self.mode == "fail":
             return httpx.Response(503, text="down")
         day = datetime.strptime(request.url.path.strip("/"), "%Y%m%d").date()
@@ -114,8 +128,8 @@ async def harness(migrated_database: str) -> AsyncIterator[Harness]:
     async with engine.begin() as conn:
         await conn.execute(
             text(
-                "TRUNCATE bookings, idempotency_keys, resource_equipment, equipment, resources "
-                "RESTART IDENTITY CASCADE"
+                "TRUNCATE waitlist_entries, bookings, idempotency_keys, "
+                "resource_equipment, equipment, resources RESTART IDENTITY CASCADE"
             )
         )
     await engine.dispose()
@@ -139,7 +153,9 @@ async def harness(migrated_database: str) -> AsyncIterator[Harness]:
     )
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
-        clients: dict[str, httpx.AsyncClient] = {}
+        clients: dict[str, httpx.AsyncClient] = {
+            "anonymous": httpx.AsyncClient(transport=transport, base_url="http://test/api/v1")
+        }
         for username, password in USERS.items():
             client = httpx.AsyncClient(transport=transport, base_url="http://test/api/v1")
             token = (
@@ -152,6 +168,39 @@ async def harness(migrated_database: str) -> AsyncIterator[Harness]:
         finally:
             for client in clients.values():
                 await client.aclose()
+
+
+@pytest_asyncio.fixture
+async def db_engine(harness: Harness) -> AsyncIterator[AsyncEngine]:
+    """Отдельное подключение к той же базе — «второй участник» гонки."""
+    engine = create_async_engine(TEST_DATABASE_URL or "")
+    try:
+        yield engine
+    finally:
+        await engine.dispose()
+
+
+async def wait_until_blocked(engine: AsyncEngine, task: asyncio.Task[Any]) -> None:
+    """
+    Ждёт, пока запрос приложения встанет в очередь на блокировку в PostgreSQL.
+    Если запрос завершился раньше — значит, блокировку он не ждал, и тест
+    сразу падает с его ответом.
+    """
+    query = text(
+        "SELECT count(*) FROM pg_stat_activity "
+        "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    async with engine.connect() as conn:
+        for _ in range(250):
+            if task.done():
+                response = task.result()
+                raise AssertionError(
+                    f"запрос не ждал блокировку: {response.status_code} {response.text}"
+                )
+            if (await conn.execute(query)).scalar_one() > 0:
+                return
+            await asyncio.sleep(0.02)
+    raise AssertionError("запрос так и не встал на блокировку")
 
 
 @pytest_asyncio.fixture
