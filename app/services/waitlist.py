@@ -75,7 +75,8 @@ class WaitlistDispatcher:
       конкурент (23P01), откатывается только эта попытка, а не вся отмена.
     """
 
-    def __init__(self, session: AsyncSession, policy: BookingPolicy) -> None:
+    def __init__(self, session: AsyncSession, policy: BookingPolicy, clock: Clock) -> None:
+        self._clock = clock
         self._session = session
         self._policy = policy
         self._bookings = BookingRepository(session)
@@ -90,7 +91,6 @@ class WaitlistDispatcher:
         self,
         resource_id: int,
         *,
-        now: datetime,
         window: tuple[datetime, datetime] | None = None,
     ) -> int:
         """Передаёт свободное время заявкам по очереди. Возвращает число созданных броней."""
@@ -102,23 +102,28 @@ class WaitlistDispatcher:
         if resource is None or not resource.is_active:
             return 0  # в неактивную переговорку слот не передаём, заявки ждут дальше
 
+        now = self._clock()
         handed_off = 0
         for entry in await self._waitlist.lock_candidates(resource_id, now=now, window=window):
-            if await self._hand_off(entry, now=now):
+            if await self._hand_off(entry):
                 handed_off += 1
         return handed_off
 
-    async def _hand_off(self, entry: WaitlistEntry, *, now: datetime) -> bool:
+    async def _hand_off(self, entry: WaitlistEntry) -> bool:
         if await self._bookings.has_overlap(entry.resource_id, entry.starts_at, entry.ends_at):
             return False  # освободилась только часть нужного времени
         if not await self._users.try_lock(entry.user_id):
             return False  # сотрудник прямо сейчас создаёт бронь — не ждём его
+        now = self._clock()
         active = await self._bookings.count_active_for_user(
             entry.user_id, now=now, pending_created_after=now - self._policy.pending_ttl
         )
         if active >= self._policy.max_active_per_user:
             return False  # на лимите: заявка остаётся в очереди, слот — следующему
 
+        now = self._clock()
+        if entry.starts_at <= now:
+            return False
         try:
             async with self._session.begin_nested():
                 booking = await self._bookings.add(
@@ -158,7 +163,7 @@ class WaitlistService:
         self._bookings = BookingRepository(session)
         self._resources = ResourceRepository(session)
         self._waitlist = WaitlistRepository(session)
-        self._dispatcher = WaitlistDispatcher(session, policy)
+        self._dispatcher = WaitlistDispatcher(session, policy, clock)
 
     async def join(self, actor: CurrentUser, data: NewWaitlistEntry) -> WaitlistView:
         starts_at = data.starts_at.astimezone(UTC)
@@ -180,9 +185,9 @@ class WaitlistService:
             # Та же блокировка очереди, что у передачи слота: «занято ли время»
             # не может измениться между проверкой и постановкой в очередь.
             await self._dispatcher.lock_room(data.resource_id)
+            await self._ensure_bookable(data.resource_id, lock=True)
             now = self._clock()
             self._validate_interval(starts_at, ends_at, now)
-            await self._ensure_bookable(data.resource_id, lock=True)
 
             owners = await self._bookings.busy_user_ids(
                 data.resource_id,
@@ -191,11 +196,20 @@ class WaitlistService:
                 now=now,
                 pending_created_after=now - self._policy.pending_ttl,
             )
-            if not owners:
+            if not owners and not await self._waitlist.reserved_intervals(
+                data.resource_id,
+                starts_at,
+                ends_at,
+                now=now,
+                pending_after=now - self._policy.pending_ttl,
+                max_active=self._policy.max_active_per_user,
+            ):
                 raise WaitlistSlotAvailableError
             if owners == {actor.id}:
                 raise WaitlistDuplicateError("Это время уже забронировано вами")
 
+            now = self._clock()
+            self._validate_interval(starts_at, ends_at, now)
             entry = await self._waitlist.add(
                 WaitlistEntry(
                     resource_id=data.resource_id,

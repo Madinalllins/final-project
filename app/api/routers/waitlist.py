@@ -10,13 +10,13 @@ from starlette import status
 from app.api.deps import Actor, Waitlist
 from app.api.routers.pagination import Paging
 from app.domain.enums import WaitlistStatus
-from app.schemas.common import Pagination
+from app.schemas.common import MAX_BIGINT, Pagination
 from app.schemas.waitlist import JoinWaitlistRequest, WaitlistEntryList, WaitlistEntryResponse
 from app.services.waitlist import NewWaitlistEntry, WaitlistView
 
 router = APIRouter(prefix="/waitlist", tags=["waitlist"])
 
-EntryId = Annotated[int, Path(ge=1)]
+EntryId = Annotated[int, Path(ge=1, le=MAX_BIGINT)]
 
 
 def _response(view: WaitlistView) -> WaitlistEntryResponse:
@@ -30,7 +30,7 @@ async def list_waitlist_entries(
     actor: Actor,
     waitlist: Waitlist,
     paging: Paging,
-    resource_id: Annotated[int | None, Query(ge=1)] = None,
+    resource_id: Annotated[int | None, Query(ge=1, le=MAX_BIGINT)] = None,
     status_filter: Annotated[WaitlistStatus | None, Query(alias="status")] = None,
 ) -> WaitlistEntryList:
     page = await waitlist.list(

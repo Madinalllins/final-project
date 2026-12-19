@@ -43,7 +43,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         return
     skip = pytest.mark.skip(reason="TEST_DATABASE_URL не задан")
     for item in items:
-        if "tests/integration" in str(item.fspath):
+        if "integration" in item.path.parts:
             item.add_marker(skip)
 
 
@@ -64,6 +64,12 @@ def migrated_database() -> str:
     с данными — отдельный тест в test_migrations.py.
     """
     assert TEST_DATABASE_URL
+
+    from sqlalchemy.engine import make_url
+
+    database = make_url(TEST_DATABASE_URL).database or ""
+    if not database.endswith("_test"):
+        pytest.fail("Для пересоздания схемы нужна отдельная база с суффиксом _test")
 
     async def reset_schema() -> None:
         engine = create_async_engine(TEST_DATABASE_URL)

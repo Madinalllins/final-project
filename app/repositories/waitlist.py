@@ -3,13 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, and_, case, func, literal, select, update
+from sqlalchemy import ColumnElement, and_, case, func, literal, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.db.models import Booking, WaitlistEntry
-from app.domain.enums import ACTIVE_STATUSES, WaitlistStatus
+from app.domain.enums import ACTIVE_STATUSES, BookingStatus, WaitlistStatus
 from app.domain.errors import WaitlistDuplicateError
 from app.repositories.common import Page
 
@@ -120,6 +120,59 @@ class WaitlistRepository:
             .offset(offset)
         )
         return Page(items=[(entry, position) for entry, position in rows], total=total)
+
+    async def reserved_intervals(
+        self,
+        resource_id: int,
+        start: datetime,
+        end: datetime,
+        *,
+        now: datetime,
+        pending_after: datetime,
+        max_active: int,
+    ) -> list[tuple[datetime, datetime]]:
+        """Приоритет до следующей сверки, если передача пропустила занятого пользователя.
+
+        Заявка на частично занятый интервал или от сотрудника на лимите
+        не должна блокировать остальное свободное время.
+        """
+        active = Booking.status.in_([s.value for s in ACTIVE_STATUSES])
+        busy = (
+            select(Booking.id)
+            .where(
+                Booking.resource_id == resource_id,
+                active,
+                Booking.starts_at < WaitlistEntry.ends_at,
+                Booking.ends_at > WaitlistEntry.starts_at,
+            )
+            .correlate(WaitlistEntry)
+            .exists()
+        )
+        count = (
+            select(func.count())
+            .select_from(Booking)
+            .where(
+                Booking.user_id == WaitlistEntry.user_id,
+                active,
+                Booking.ends_at > now,
+                or_(
+                    Booking.status == BookingStatus.CONFIRMED.value,
+                    Booking.created_at > pending_after,
+                ),
+            )
+            .correlate(WaitlistEntry)
+            .scalar_subquery()
+        )
+        query = select(WaitlistEntry.starts_at, WaitlistEntry.ends_at).where(
+            WaitlistEntry.resource_id == resource_id,
+            _waiting(),
+            WaitlistEntry.starts_at > now,
+            WaitlistEntry.starts_at < end,
+            WaitlistEntry.ends_at > start,
+            ~busy,
+            count < max_active,
+        )
+        return [(a, b) for a, b in await self._session.execute(query)]
 
     async def lock_candidates(
         self,

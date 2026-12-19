@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, literal, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,7 +26,12 @@ class EquipmentRepository:
 
     async def name_exists(self, name: str) -> bool:
         query = select(
-            select(Equipment.id).where(func.lower(Equipment.name) == name.lower()).exists()
+            select(Equipment.id)
+            .where(
+                func.lower(Equipment.name.collate("und-x-icu"))
+                == func.lower(literal(name).collate("und-x-icu"))
+            )
+            .exists()
         )
         return bool((await self._session.execute(query)).scalar())
 

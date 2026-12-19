@@ -8,7 +8,7 @@ from starlette import status
 
 from app.api.deps import Actor, Availability, Resources
 from app.api.routers.pagination import Paging
-from app.schemas.common import Pagination
+from app.schemas.common import MAX_BIGINT, Pagination
 from app.schemas.resources import (
     AvailabilityResponse,
     AvailabilitySlot,
@@ -19,7 +19,7 @@ from app.schemas.resources import (
 
 router = APIRouter(prefix="/resources", tags=["resources"])
 
-ResourceId = Annotated[int, Path(ge=1)]
+ResourceId = Annotated[int, Path(ge=1, le=MAX_BIGINT)]
 
 
 @router.get("", operation_id="listResources", summary="Список переговорок")
@@ -75,7 +75,7 @@ async def get_resource(resource_id: ResourceId, _: Actor, resources: Resources) 
 )
 async def get_resource_availability(
     resource_id: ResourceId,
-    day: Annotated[date, Query(alias="date", examples=["2026-09-01"])],
+    day: Annotated[date, Query(alias="date", gt=date.min, lt=date.max, examples=["2026-09-01"])],
     _: Actor,
     availability: Availability,
 ) -> AvailabilityResponse:

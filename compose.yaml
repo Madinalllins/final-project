@@ -5,11 +5,11 @@
 # значений скопируйте .env.example в .env: compose подставит их автоматически.
 # Порт БД наружу не публикуется.
 
-name: booking
+name: booking-final
 
 services:
   db:
-    image: postgres:16.16-alpine3.25
+    image: postgres:16-bookworm
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-booking}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-booking}
@@ -28,7 +28,7 @@ services:
     build:
       context: ./stub_calendar
     ports:
-      - "9000:9000"
+      - "127.0.0.1:9000:9000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/control/mode', timeout=2)"]
       interval: 3s
@@ -50,7 +50,7 @@ services:
       EXPIRY_SWEEP_INTERVAL_SECONDS: ${EXPIRY_SWEEP_INTERVAL_SECONDS:-30}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       db:
         condition: service_healthy

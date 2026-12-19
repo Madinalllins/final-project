@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.enums import BookingStatus
-from app.schemas.common import Pagination, UtcDatetime
+from app.schemas.common import MAX_BIGINT, InputDatetime, Pagination, UtcDatetime
 
 
 class CreateBookingRequest(BaseModel):
@@ -14,10 +14,10 @@ class CreateBookingRequest(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    resource_id: int = Field(ge=1)
-    # AwareDatetime: время без часового пояса неоднозначно и отклоняется (422).
-    starts_at: AwareDatetime
-    ends_at: AwareDatetime
+    resource_id: int = Field(ge=1, le=MAX_BIGINT)
+    # InputDatetime: время без часового пояса неоднозначно и отклоняется (422).
+    starts_at: InputDatetime
+    ends_at: InputDatetime
     comment: str | None = Field(default=None, max_length=500)
 
 

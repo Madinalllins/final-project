@@ -119,7 +119,7 @@ class Equipment(Base):
             name="kind_valid",
         ),
         # Названия уникальны без учёта регистра: «Проектор» и «проектор» — одно и то же.
-        Index("uq_equipment_name_lower", func.lower(text("name")), unique=True),
+        Index("uq_equipment_name_lower", func.lower(text('name COLLATE "und-x-icu"')), unique=True),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)

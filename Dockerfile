@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
-# Базовый образ закреплён до патч-версии: сборка воспроизводима.
-ARG PYTHON_IMAGE=python:3.12.16-slim-bookworm
+# Python 3.12 на Debian Bookworm, с обновлениями патч-версий.
+ARG PYTHON_IMAGE=python:3.12-slim-bookworm
 
 # ---------- builder: ставим зависимости в отдельное виртуальное окружение ----------
 FROM ${PYTHON_IMAGE} AS builder

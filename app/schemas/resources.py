@@ -11,7 +11,7 @@ class CreateResourceRequest(BaseModel):
     # Поля, которых нет в схеме (id, created_at), молча игнорируются.
     model_config = ConfigDict(extra="ignore")
 
-    name: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=120, pattern=r"\S")
     capacity: int = Field(ge=1, le=500)
     is_active: bool = True
 

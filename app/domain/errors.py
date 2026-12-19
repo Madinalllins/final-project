@@ -77,6 +77,10 @@ class BookingConflictError(ConflictError):
     """Базовый класс конфликтов бронирования."""
 
 
+class BookingPolicyConflictError(BookingConflictError):
+    pass
+
+
 class SlotTakenError(BookingConflictError):
     code = "SLOT_TAKEN"
     default_message = "Это время уже занято"

@@ -1,5 +1,5 @@
 # Заглушка производственного календаря для локального запуска и тестов.
-FROM python:3.12.16-slim-bookworm
+FROM python:3.12-slim-bookworm
 
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \

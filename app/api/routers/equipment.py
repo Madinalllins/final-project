@@ -10,7 +10,7 @@ from starlette import status
 from app.api.deps import Actor, EquipmentCatalog
 from app.api.routers.pagination import Paging
 from app.domain.enums import EquipmentKind
-from app.schemas.common import Pagination
+from app.schemas.common import MAX_BIGINT, Pagination
 from app.schemas.equipment import (
     CreateEquipmentRequest,
     EquipmentList,
@@ -23,8 +23,8 @@ from app.schemas.resources import ResourceList, ResourceResponse
 
 router = APIRouter(tags=["equipment"])
 
-EquipmentId = Annotated[int, Path(ge=1)]
-ResourceId = Annotated[int, Path(ge=1)]
+EquipmentId = Annotated[int, Path(ge=1, le=MAX_BIGINT)]
+ResourceId = Annotated[int, Path(ge=1, le=MAX_BIGINT)]
 
 
 @router.get("/equipment", operation_id="listEquipment", summary="Список оборудования")

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.enums import EquipmentKind
-from app.schemas.common import Pagination, UtcDatetime
+from app.schemas.common import MAX_BIGINT, Pagination, UtcDatetime
 
 
 class CreateEquipmentRequest(BaseModel):
@@ -30,7 +30,7 @@ class EquipmentList(BaseModel):
 class InstallEquipmentRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    equipment_id: int = Field(ge=1)
+    equipment_id: int = Field(ge=1, le=MAX_BIGINT)
 
 
 class InstalledEquipmentResponse(BaseModel):

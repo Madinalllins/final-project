@@ -3,7 +3,19 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, PlainSerializer
+from pydantic import AfterValidator, AwareDatetime, BaseModel, PlainSerializer
+
+MAX_BIGINT = 2**63 - 1
+
+
+def _safe_timestamp(value: datetime) -> datetime:
+    # Оставляем запас для перевода между UTC и часовым поясом офиса.
+    if value.year in (1, 9999):
+        raise ValueError("Год должен быть в диапазоне от 2 до 9998")
+    return value
+
+
+InputDatetime = Annotated[AwareDatetime, AfterValidator(_safe_timestamp)]
 
 
 def _to_utc_iso(value: datetime) -> str:

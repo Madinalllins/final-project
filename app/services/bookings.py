@@ -129,7 +129,7 @@ class BookingService:
         self._resources = ResourceRepository(session)
         self._users = UserRepository(session)
         self._idempotency = IdempotencyRepository(session)
-        self._waitlist = WaitlistDispatcher(session, policy)
+        self._waitlist = WaitlistDispatcher(session, policy, clock)
 
     # --- создание --------------------------------------------------------------
 
@@ -193,11 +193,13 @@ class BookingService:
                     raise ConflictError("Повторите запрос")
                 return self._replay(stored, fingerprint)
 
-            # Пока ждали календарь и блокировку, время начала могло наступить.
-            self._validate_interval(starts_at, ends_at, now)
+            # Один порядок захвата для входа в очередь, выдачи и прямой брони.
+            await self._waitlist.lock_room(data.resource_id)
             # Переговорку читаем под FOR SHARE: деактивация не проскочит между
             # проверкой и вставкой брони.
             await self._ensure_bookable(data.resource_id, lock=True)
+            now = self._clock()
+            self._validate_interval(starts_at, ends_at, now)
 
             # Просроченные pending, которые фоновая задача ещё не успела отменить,
             # не должны занимать слот и место в лимите.
@@ -224,6 +226,18 @@ class BookingService:
             if await self._bookings.has_overlap(data.resource_id, starts_at, ends_at):
                 raise SlotTakenError
 
+            if await WaitlistRepository(self._session).reserved_intervals(
+                data.resource_id,
+                starts_at,
+                ends_at,
+                now=now,
+                pending_after=now - self._policy.pending_ttl,
+                max_active=self._policy.max_active_per_user,
+            ):
+                raise SlotTakenError
+            # Время отсчитываем после ожидания всех блокировок и проверок.
+            now = self._clock()
+            self._validate_interval(starts_at, ends_at, now)
             booking = await self._bookings.add(
                 Booking(
                     resource_id=data.resource_id,
@@ -271,6 +285,10 @@ class BookingService:
     # --- чтение ----------------------------------------------------------------
 
     async def list(self, actor: CurrentUser, query: BookingListQuery) -> Page[Booking]:
+        if query.starts_from and query.starts_before and query.starts_from > query.starts_before:
+            raise BusinessValidationError(
+                details=[FieldIssue("to", BUSINESS_RULE, "Верхняя граница раньше нижней")]
+            )
         sort_field, descending = parse_sort(query.sort)
         flt = BookingFilter(
             user_id=actor.id,
@@ -311,7 +329,7 @@ class BookingService:
                 expired = True
                 # Это та же автоотмена: слот в той же транзакции уходит очереди.
                 await self._waitlist.dispatch(
-                    booking.resource_id, now=now, window=(booking.starts_at, booking.ends_at)
+                    booking.resource_id, window=(booking.starts_at, booking.ends_at)
                 )
             else:
                 booking.status = BookingStatus.CONFIRMED.value
@@ -333,7 +351,7 @@ class BookingService:
             # Освободившийся слот в той же транзакции получает первый в очереди:
             # между отменой и передачей никто не успеет забронировать его напрямую.
             await self._waitlist.dispatch(
-                booking.resource_id, now=now, window=(booking.starts_at, booking.ends_at)
+                booking.resource_id, window=(booking.starts_at, booking.ends_at)
             )
         return booking
 
@@ -368,6 +386,15 @@ class AvailabilityService:
                 now=now,
                 pending_created_after=now - self._policy.pending_ttl,
             )
+            busy.extend(
+                await WaitlistRepository(self._session).reserved_intervals(
+                    resource_id,
+                    *window,
+                    now=now,
+                    pending_after=now - self._policy.pending_ttl,
+                    max_active=self._policy.max_active_per_user,
+                )
+            )
         return [
             (start.astimezone(UTC), end.astimezone(UTC))
             for start, end in free_intervals(window, busy)
@@ -395,7 +422,7 @@ class ExpiryService:
         self._bookings = BookingRepository(session)
         self._idempotency = IdempotencyRepository(session)
         self._waitlist = WaitlistRepository(session)
-        self._dispatcher = WaitlistDispatcher(session, policy)
+        self._dispatcher = WaitlistDispatcher(session, policy, clock)
 
     async def run(self) -> ExpiryResult:
         # Много коротких транзакций, а не одна: каждая держит блокировки одной
@@ -417,7 +444,7 @@ class ExpiryService:
                 )
                 cancelled += count
                 if count:
-                    handed_off += await self._dispatcher.dispatch(resource_id, now=now)
+                    handed_off += await self._dispatcher.dispatch(resource_id)
 
         async with self._session.begin():
             expired_entries = await self._waitlist.expire_started(now)
@@ -427,7 +454,7 @@ class ExpiryService:
             rooms = await self._waitlist.rooms_with_free_slots(now)
         for resource_id in rooms:
             async with self._session.begin():
-                handed_off += await self._dispatcher.dispatch(resource_id, now=now)
+                handed_off += await self._dispatcher.dispatch(resource_id)
 
         async with self._session.begin():
             purged = await self._idempotency.delete_expired(now - self._policy.idempotency_ttl)

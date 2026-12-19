@@ -20,7 +20,11 @@ def hash_password(password: str) -> str:
 def verify_password(password: str, password_hash: str | None) -> bool:
     """Синхронная и CPU-тяжёлая операция: вызывать через пул потоков."""
     candidate = (password_hash or _DUMMY_HASH).encode()
-    matched = bcrypt.checkpw(password.encode(), candidate)
+    # bcrypt ограничивает пароль байтами UTF-8. Обрезка создала бы совпадающие пароли.
+    encoded = password.encode()
+    if len(encoded) > 72:
+        return False
+    matched = bcrypt.checkpw(encoded, candidate)
     return matched and password_hash is not None
 
 
